@@ -491,8 +491,9 @@ private:
   [[nodiscard]] int hoveredSpotlightAt(const QPointF &position) const;
   [[nodiscard]] QRectF normalizedSelection(const QPointF &first,
                                            const QPointF &second) const;
-  /// Pulls each edge of a dragged region onto a window or screen edge
-  /// within reach, recording which ones moved in snappedEdges_. Alt held,
+  /// Pulls each edge of a dragged region onto a window or screen edge, or a
+  /// straight color boundary in the frozen screen (a panel or box), within
+  /// reach, recording which ones moved in snappedEdges_. Alt held,
   /// a locked aspect, or scroll mode leave the region as drawn.
   QRectF snapSelection(const QRectF &selection,
                        Qt::KeyboardModifiers modifiers);

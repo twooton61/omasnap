@@ -20,9 +20,10 @@ preview keeps it on screen.
 - Smart selection by default: drag a freeform region, click a window to crop
   it, or click open monitor space for the full monitor. Explicit region,
   window, fullscreen, and scrolling-region modes remain available.
-- Edge snapping while dragging a region: an edge within 12 px of a window or
-  screen edge jumps onto it, and turns pink with a guide along the edge it
-  caught. Hold `Alt` to drag freeform.
+- Edge snapping while dragging a region: an edge within 12 px of a window
+  edge, the screen edge, or a straight color boundary on screen (a panel or
+  box) jumps onto it, and turns pink with a guide along the edge it caught.
+  Hold `Alt` to drag freeform.
 - Fresh captures save, copy to the clipboard, and show a floating preview for 7 seconds
   without taking keyboard focus. Hover for Pin, Edit, Copy, file drag, and Close
   controls. Use the pin button, `Ctrl+P`, `T` while hovered, or drag the preview to

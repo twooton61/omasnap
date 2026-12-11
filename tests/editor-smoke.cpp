@@ -803,6 +803,34 @@ bool runEdgeSnapSmoke(QApplication &application, QString &error) {
     error = QStringLiteral("Pick mode did not end on the picked region");
     return false;
   }
+
+  // A panel drawn inside the screen, with no window of its own, is still an
+  // edge to snap to. The source is at twice the overlay's size, like a
+  // scaled monitor.
+  CaptureData drawn = capture;
+  drawn.monitor.pixelSize = QSize(1600, 1200);
+  drawn.monitor.scale = 2.0;
+  drawn.source = QImage(1600, 1200, QImage::Format_ARGB32_Premultiplied);
+  drawn.source.fill(QColor(QStringLiteral("#406080")));
+  {
+    QPainter painter(&drawn.source);
+    painter.fillRect(QRect(900, 640, 500, 360), QColor(QStringLiteral("#202024")));
+  }
+  CaptureEditor panel(drawn, CaptureEditor::CaptureMode::Smart);
+  prepare(panel);
+  QTest::mousePress(&panel, Qt::LeftButton, Qt::NoModifier, QPoint(456, 327));
+  QTest::mouseMove(&panel, QPoint(693, 492), 20);
+  QTest::mouseRelease(&panel, Qt::LeftButton, Qt::NoModifier, QPoint(693, 492));
+  application.processEvents();
+  if (panel.currentSelection() != QRectF(450, 320, 250, 180)) {
+    error = QStringLiteral("Edge snap missed a panel drawn on screen: %1,%2 %3x%4")
+                .arg(panel.currentSelection().x())
+                .arg(panel.currentSelection().y())
+                .arg(panel.currentSelection().width())
+                .arg(panel.currentSelection().height());
+    return false;
+  }
+  panel.close();
   return true;
 }
 

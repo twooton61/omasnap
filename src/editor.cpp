@@ -2139,22 +2139,95 @@ QRectF CaptureEditor::normalizedSelection(const QPointF &first,
 
 namespace {
 enum SnapEdge { SnapLeft = 1, SnapTop = 2, SnapRight = 4, SnapBottom = 8 };
-// How close, in logical pixels, an edge must come to a window or screen edge
-// to jump onto it.
+// How close, in logical pixels, an edge must come to a window, screen, or
+// on-screen box edge to jump onto it.
 constexpr qreal kSnapDistance = 12.0;
+// An on-screen edge is a straight color boundary: neighbouring pixels differ
+// by at least kContentContrast (summed over red, green, and blue) along at
+// least kContentCoverage of the side being dragged. Sides shorter than
+// kContentSpanMin logical pixels would catch text strokes, so they only snap
+// to windows and the screen.
+constexpr int kContentContrast = 24;
+constexpr qreal kContentCoverage = 0.6;
+constexpr qreal kContentSpanMin = 24.0;
+// Pixels sampled along a side, which bounds the work per pointer move.
+constexpr int kContentSamples = 160;
 // The pink of the recording border, so a snap reads the same in both tools.
 const QColor kSnapColor(0xF3, 0x28, 0x82);
 
-qreal nearestEdge(qreal value, const QVector<qreal> &edges, bool &snapped) {
-  qreal best = value;
+// The nearest of `edges` within reach of `value`, or nothing.
+std::optional<qreal> nearestEdge(qreal value, const QVector<qreal> &edges) {
+  std::optional<qreal> best;
   qreal bestDistance = kSnapDistance;
-  snapped = false;
   for (const qreal edge : edges) {
     const qreal distance = std::abs(edge - value);
     if (distance <= bestDistance) {
       best = edge;
       bestDistance = distance;
-      snapped = true;
+    }
+  }
+  return best;
+}
+
+// The strongest straight color boundary in the frozen screen within reach of
+// `value`: a column (vertical) or row whose pixels differ from the one before
+// along most of the span from `spanFrom` to `spanTo`. Positions are logical
+// widget pixels; `scale` is source pixels per widget pixel. Among boundaries
+// about as strong as the strongest, the nearest wins, so antialiasing beside
+// a line never pulls the snap a pixel off it.
+std::optional<qreal> contentEdgeNear(const QImage &image, qreal scale,
+                                     bool vertical, qreal value,
+                                     qreal spanFrom, qreal spanTo) {
+  if (image.isNull() || scale <= 0.0 || spanTo - spanFrom < kContentSpanMin)
+    return {};
+  const int limit = vertical ? image.width() : image.height();
+  const int across = vertical ? image.height() : image.width();
+  const int from =
+      std::max(1, static_cast<int>(std::floor((value - kSnapDistance) * scale)));
+  const int to = std::min(
+      limit - 1, static_cast<int>(std::ceil((value + kSnapDistance) * scale)));
+  const int spanA =
+      std::clamp(static_cast<int>(std::round(spanFrom * scale)), 0, across - 1);
+  const int spanB =
+      std::clamp(static_cast<int>(std::round(spanTo * scale)) - 1, 0, across - 1);
+  if (from > to || spanB - spanA < 2)
+    return {};
+  const int step = std::max(1, (spanB - spanA) / kContentSamples);
+
+  QVector<qreal> coverage;
+  coverage.reserve(to - from + 1);
+  qreal strongest = 0.0;
+  for (int line = from; line <= to; ++line) {
+    int hits = 0;
+    int samples = 0;
+    for (int along = spanA; along <= spanB; along += step) {
+      const QRgb before = vertical ? image.pixel(line - 1, along)
+                                   : image.pixel(along, line - 1);
+      const QRgb after =
+          vertical ? image.pixel(line, along) : image.pixel(along, line);
+      const int contrast = std::abs(qRed(before) - qRed(after)) +
+                           std::abs(qGreen(before) - qGreen(after)) +
+                           std::abs(qBlue(before) - qBlue(after));
+      hits += contrast >= kContentContrast ? 1 : 0;
+      ++samples;
+    }
+    const qreal share = static_cast<qreal>(hits) / samples;
+    coverage.push_back(share);
+    strongest = std::max(strongest, share);
+  }
+  if (strongest < kContentCoverage)
+    return {};
+
+  std::optional<qreal> best;
+  qreal bestDistance = std::numeric_limits<qreal>::max();
+  for (int line = from; line <= to; ++line) {
+    if (coverage.at(line - from) < strongest - 0.1)
+      continue;
+    const qreal edge = line / scale;
+    const qreal distance = std::abs(edge - value);
+    if (distance <= kSnapDistance && distance < bestDistance) {
+      best = edge;
+      bestDistance = distance;
     }
   }
   return best;
@@ -2176,17 +2249,35 @@ QRectF CaptureEditor::snapSelection(const QRectF &selection,
     xs << frame.left() << frame.right();
     ys << frame.top() << frame.bottom();
   }
+  // The frozen screen fills the overlay, so this maps widget to source pixels.
+  const qreal scale = width() > 0 ? capture_.source.width() /
+                                        static_cast<qreal>(width())
+                                  : 0.0;
 
-  bool snapped = false;
   int edges = 0;
-  const qreal left = nearestEdge(selection.left(), xs, snapped);
-  edges |= snapped ? SnapLeft : 0;
-  const qreal top = nearestEdge(selection.top(), ys, snapped);
-  edges |= snapped ? SnapTop : 0;
-  const qreal right = nearestEdge(selection.right(), xs, snapped);
-  edges |= snapped ? SnapRight : 0;
-  const qreal bottom = nearestEdge(selection.bottom(), ys, snapped);
-  edges |= snapped ? SnapBottom : 0;
+  // Whichever of a window or screen edge and an on-screen boundary is nearer.
+  const auto snapSide = [&](qreal value, bool vertical, qreal spanFrom,
+                            qreal spanTo, int edge) {
+    const std::optional<qreal> framed =
+        nearestEdge(value, vertical ? xs : ys);
+    const std::optional<qreal> drawn = contentEdgeNear(
+        capture_.source, scale, vertical, value, spanFrom, spanTo);
+    std::optional<qreal> chosen = framed;
+    if (drawn && (!chosen || std::abs(*drawn - value) < std::abs(*chosen - value)))
+      chosen = drawn;
+    if (!chosen)
+      return value;
+    edges |= edge;
+    return *chosen;
+  };
+  const qreal left = snapSide(selection.left(), true, selection.top(),
+                              selection.bottom(), SnapLeft);
+  const qreal right = snapSide(selection.right(), true, selection.top(),
+                               selection.bottom(), SnapRight);
+  const qreal top = snapSide(selection.top(), false, selection.left(),
+                             selection.right(), SnapTop);
+  const qreal bottom = snapSide(selection.bottom(), false, selection.left(),
+                                selection.right(), SnapBottom);
   if (right - left < 2.0 || bottom - top < 2.0)
     return selection;
   snappedEdges_ = edges;
