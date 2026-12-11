@@ -111,6 +111,12 @@ void configureCaptureCommandLine(QCommandLineParser &parser, bool beforeQt) {
       QStringLiteral("Open the current clipboard image in the annotation "
                      "editor instead of capturing the screen."));
   parser.addOption(clipboardOption);
+  const QCommandLineOption pickOption(
+      QStringLiteral("pick"),
+      QStringLiteral("Pick an area and print it as \"X,Y WxH\" in global "
+                     "logical pixels instead of capturing it, for screen "
+                     "recorders. Exits 1 when cancelled."));
+  parser.addOption(pickOption);
   const QCommandLineOption pinOption(
       QStringLiteral("pin"),
       QStringLiteral("Show an image as a floating window pinned on every workspace."),

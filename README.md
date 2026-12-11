@@ -20,6 +20,9 @@ preview keeps it on screen.
 - Smart selection by default: drag a freeform region, click a window to crop
   it, or click open monitor space for the full monitor. Explicit region,
   window, fullscreen, and scrolling-region modes remain available.
+- Edge snapping while dragging a region: an edge within 12 px of a window or
+  screen edge jumps onto it, and turns pink with a guide along the edge it
+  caught. Hold `Alt` to drag freeform.
 - Fresh captures save, copy to the clipboard, and show a floating preview for 7 seconds
   without taking keyboard focus. Hover for Pin, Edit, Copy, file drag, and Close
   controls. Use the pin button, `Ctrl+P`, `T` while hovered, or drag the preview to
@@ -178,6 +181,15 @@ Explicit starting modes:
 omasnap --capture-region
 omasnap --capture-window
 omasnap --capture-fullscreen
+```
+
+Pick mode selects an area without capturing it, for screen recorders. It
+prints the area as `X,Y WxH` in global logical pixels (the format `slurp`
+prints) and exits 1 when cancelled:
+
+```bash
+omasnap --pick
+omasnap --pick region
 ```
 
 Scroll capture stitches a region that is taller (or wider) than the screen:

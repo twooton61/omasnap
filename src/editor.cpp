@@ -21,6 +21,7 @@
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <QApplication>
+#include <cstdio>
 #include <QUuid>
 #include <QSignalBlocker>
 #include <QClipboard>
@@ -2136,6 +2137,62 @@ QRectF CaptureEditor::normalizedSelection(const QPointF &first,
   return QRectF(a, b).normalized();
 }
 
+namespace {
+enum SnapEdge { SnapLeft = 1, SnapTop = 2, SnapRight = 4, SnapBottom = 8 };
+// How close, in logical pixels, an edge must come to a window or screen edge
+// to jump onto it.
+constexpr qreal kSnapDistance = 12.0;
+// The pink of the recording border, so a snap reads the same in both tools.
+const QColor kSnapColor(0xF3, 0x28, 0x82);
+
+qreal nearestEdge(qreal value, const QVector<qreal> &edges, bool &snapped) {
+  qreal best = value;
+  qreal bestDistance = kSnapDistance;
+  snapped = false;
+  for (const qreal edge : edges) {
+    const qreal distance = std::abs(edge - value);
+    if (distance <= bestDistance) {
+      best = edge;
+      bestDistance = distance;
+      snapped = true;
+    }
+  }
+  return best;
+}
+} // namespace
+
+QRectF CaptureEditor::snapSelection(const QRectF &selection,
+                                    Qt::KeyboardModifiers modifiers) {
+  snappedEdges_ = 0;
+  // A press that has barely moved is still a click, not a region to snap.
+  if (regionAspect_ != 0 || scrollMode_ || selection.width() < 4.0 ||
+      selection.height() < 4.0 || modifiers.testFlag(Qt::AltModifier))
+    return selection;
+
+  QVector<qreal> xs{0.0, static_cast<qreal>(width())};
+  QVector<qreal> ys{0.0, static_cast<qreal>(height())};
+  for (const WindowTarget &window : capture_.windows) {
+    const QRectF frame = mapPreviewToWidget(QRectF(window.rect));
+    xs << frame.left() << frame.right();
+    ys << frame.top() << frame.bottom();
+  }
+
+  bool snapped = false;
+  int edges = 0;
+  const qreal left = nearestEdge(selection.left(), xs, snapped);
+  edges |= snapped ? SnapLeft : 0;
+  const qreal top = nearestEdge(selection.top(), ys, snapped);
+  edges |= snapped ? SnapTop : 0;
+  const qreal right = nearestEdge(selection.right(), xs, snapped);
+  edges |= snapped ? SnapRight : 0;
+  const qreal bottom = nearestEdge(selection.bottom(), ys, snapped);
+  edges |= snapped ? SnapBottom : 0;
+  if (right - left < 2.0 || bottom - top < 2.0)
+    return selection;
+  snappedEdges_ = edges;
+  return {QPointF(left, top), QPointF(right, bottom)};
+}
+
 QString CaptureEditor::regionAspectLabel() const {
   return QString::fromLatin1(kRegionAspects.at(regionAspect_).label);
 }
@@ -2144,7 +2201,8 @@ void CaptureEditor::cycleRegionAspect(bool forward) {
   const int count = static_cast<int>(kRegionAspects.size());
   regionAspect_ = (regionAspect_ + (forward ? 1 : count - 1)) % count;
   if (dragging_)
-    selection_ = normalizedSelection(dragStart_, cursor_);
+    selection_ = snapSelection(normalizedSelection(dragStart_, cursor_),
+                               QGuiApplication::keyboardModifiers());
   setStatus(regionAspect_ == 0
                 ? QStringLiteral("Free area · Tab locks an aspect ratio")
                 : QStringLiteral("%1 area · Tab cycles aspect ratios")
@@ -3581,6 +3639,26 @@ void CaptureEditor::enterEdit(QString status) {
 }
 
 void CaptureEditor::enterSelectedCapture(QString editStatus) {
+  if (pickMode_) {
+    // Region selections are in widget space; window and full-screen ones
+    // already sit in the monitor's logical space.
+    const QRectF local = editedMode_ == CaptureMode::Region
+                             ? mapWidgetToPreview(selection_)
+                             : selection_;
+    const QPoint origin = capture_.monitor.geometry.topLeft();
+    const int x = qRound(local.left());
+    const int y = qRound(local.top());
+    const int w = qRound(local.right()) - x;
+    const int h = qRound(local.bottom()) - y;
+    if (w > 0 && h > 0) {
+      std::fprintf(stdout, "%d,%d %dx%d\n", origin.x() + x, origin.y() + y, w,
+                   h);
+      std::fflush(stdout);
+      picked_ = true;
+    }
+    close();
+    return;
+  }
   if (quickOutputMode_ != QuickOutputMode::None) {
     if (configuredCustomDefaultPending_) {
       pendingSelectedCapture_ = std::move(editStatus);
@@ -3627,6 +3705,7 @@ void CaptureEditor::handleEscape() {
     }
     dragging_ = false;
     selection_ = {};
+    snappedEdges_ = 0;
     if (smartMode_)
       hoveredWindow_ = windowAt(cursor_);
     if (smartMode_)
@@ -5162,6 +5241,18 @@ QRegion CaptureEditor::pointerMotionRegion(const QPointF &point,
     }
     if (!selection_.isEmpty())
       addFrame(selection_);
+    // Snap guides run the full width or height of the screen.
+    if (dragging_ && snappedEdges_ != 0) {
+      const QRectF &s = selection_;
+      if ((snappedEdges_ & SnapLeft) != 0)
+        add(QRectF(s.left() - 3, 0, 6, height()));
+      if ((snappedEdges_ & SnapRight) != 0)
+        add(QRectF(s.right() - 3, 0, 6, height()));
+      if ((snappedEdges_ & SnapTop) != 0)
+        add(QRectF(0, s.top() - 3, width(), 6));
+      if ((snappedEdges_ & SnapBottom) != 0)
+        add(QRectF(0, s.bottom() - 3, width(), 6));
+    }
     if (recentsHotZone().contains(point))
       add(recentsHotZone());
     return damage;
@@ -5401,13 +5492,15 @@ void CaptureEditor::mouseMoveEvent(QMouseEvent *event) {
       trackRecentsHover();
     if (smartMode_) {
       if (dragging_)
-        selection_ = normalizedSelection(dragStart_, cursor_);
+        selection_ = snapSelection(normalizedSelection(dragStart_, cursor_),
+                                   event->modifiers());
       else
         hoveredWindow_ = recentsOpen_ ? -1 : windowAt(cursor_);
     } else if (windowMode_)
       hoveredWindow_ = recentsOpen_ ? -1 : windowAt(cursor_);
     else if (dragging_)
-      selection_ = normalizedSelection(dragStart_, cursor_);
+      selection_ = snapSelection(normalizedSelection(dragStart_, cursor_),
+                                   event->modifiers());
     if (!dragging_)
       updatePointerCursor();
   } else {
@@ -6147,6 +6240,7 @@ void CaptureEditor::mouseReleaseEvent(QMouseEvent *event) {
     if (smartMode_ && (selectedArea < 20.0 || selection_.width() < 2.0 ||
                        selection_.height() < 2.0)) {
       selection_ = {};
+      snappedEdges_ = 0;
       const int window = windowAt(event->position());
       if (window >= 0)
         chooseWindow(window);
@@ -6156,6 +6250,8 @@ void CaptureEditor::mouseReleaseEvent(QMouseEvent *event) {
       update();
       return;
     }
+    selection_ = snapSelection(selection_, event->modifiers());
+    snappedEdges_ = 0;
     if (selection_.width() >= 2 && selection_.height() >= 2) {
       // Remember the drawn region for this session, so R can bring it back
       // on the next capture. A convenience, so failing to write is no error.
@@ -6809,7 +6905,7 @@ void CaptureEditor::commitRegion(const QRectF &region,
                                  const QString &editStatus) {
   smartMode_ = false;
   selection_ = region;
-  if (scrollMode_) {
+  if (scrollMode_ && !pickMode_) {
     startScrollCapture(region.toRect());
     return;
   }
@@ -7290,10 +7386,13 @@ QVector<QPair<QString, QString>> CaptureEditor::captureHotkeyEntries() const {
                {QStringLiteral("R"), QStringLiteral("Last region")},
                {QStringLiteral("S"), QStringLiteral("Scrolling region")},
                {QStringLiteral("Esc"), QStringLiteral("Close")}};
-  if (!scrollMode_ && !windowMode_)
+  if (!scrollMode_ && !windowMode_) {
     hotkeys.insert(hotkeys.size() - 1,
                    {QStringLiteral("Tab"),
                     QStringLiteral("Aspect: %1").arg(regionAspectLabel())});
+    hotkeys.insert(hotkeys.size() - 1,
+                   {QStringLiteral("Alt+drag"), QStringLiteral("No edge snap")});
+  }
   hotkeys.insert(hotkeys.size() - 1,
                  {QStringLiteral("E / A"),
                   quickOutputMode_ == QuickOutputMode::None
@@ -7373,6 +7472,37 @@ void CaptureEditor::paintSelect(QPainter &painter) {
     painter.setPen(QPen(chromeTheme().selectionBorder.brush(outline), 2));
     painter.setBrush(Qt::NoBrush);
     painter.drawRect(outline);
+  }
+
+  // A snapped edge turns pink, with a dashed guide across the screen along
+  // the window or screen edge it caught.
+  if (!exporting && dragging_ && snappedEdges_ != 0 && !selection_.isEmpty()) {
+    painter.save();
+    QColor guideColor = kSnapColor;
+    guideColor.setAlpha(170);
+    const QPen guidePen(guideColor, 1, Qt::DashLine);
+    const QPen edgePen(kSnapColor, 3);
+    const auto drawSnap = [&](int edge, const QLineF &guide,
+                              const QLineF &side) {
+      if ((snappedEdges_ & edge) == 0)
+        return;
+      painter.setPen(guidePen);
+      painter.drawLine(guide);
+      painter.setPen(edgePen);
+      painter.drawLine(side);
+    };
+    const QRectF &s = selection_;
+    const qreal w = width();
+    const qreal h = height();
+    drawSnap(SnapLeft, QLineF(s.left(), 0, s.left(), h),
+             QLineF(s.topLeft(), s.bottomLeft()));
+    drawSnap(SnapRight, QLineF(s.right(), 0, s.right(), h),
+             QLineF(s.topRight(), s.bottomRight()));
+    drawSnap(SnapTop, QLineF(0, s.top(), w, s.top()),
+             QLineF(s.topLeft(), s.topRight()));
+    drawSnap(SnapBottom, QLineF(0, s.bottom(), w, s.bottom()),
+             QLineF(s.bottomLeft(), s.bottomRight()));
+    painter.restore();
   }
 
   if (!exporting && !windowMode_ && !dragging_ && !recentsOpen_) {

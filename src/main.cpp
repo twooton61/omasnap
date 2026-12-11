@@ -285,6 +285,18 @@ int main(int argc, char **argv) {
         << "Quick output options cannot be combined with an image input";
     return 2;
   }
+  // --pick only selects: a capture mode that finishes before the overlay is
+  // up, an output, or an input image has nothing for it to pick.
+  const bool pickMode = parser.isSet(QStringLiteral("pick"));
+  if (pickMode &&
+      (editingImage || quickOutputMode != QuickOutputMode::None ||
+       parser.isSet(QStringLiteral("editor")) ||
+       captureMode == CaptureEditor::CaptureMode::Fullscreen ||
+       captureMode == CaptureEditor::CaptureMode::Scroll)) {
+    qCritical() << "--pick cannot be combined with an output, an image, "
+                   "full screen, or scroll capture";
+    return 2;
+  }
   if (!editingImage && quickOutputMode == QuickOutputMode::None &&
       !parser.isSet(QStringLiteral("editor")))
     quickOutputMode = QuickOutputMode::CopyAndPreview;
@@ -447,6 +459,7 @@ int main(int argc, char **argv) {
   CaptureEditor editor(std::move(capture), captureMode, quickOutputMode,
                        restoredLog, nullptr, editorWindowMode && !editingImage);
   editor.setPinDocument(std::move(pinDocument));
+  editor.setPickMode(pickMode);
   if (reopenedRecent)
     editor.setEditingRecent(std::move(*reopenedRecent));
   startupTimingMark("CaptureEditor constructed");
@@ -590,5 +603,7 @@ int main(int argc, char **argv) {
   editor.hide();
   finishSavingStateMarkers();
   instanceLock.unlock();
+  if (pickMode && result == 0 && !editor.picked())
+    return 1;
   return result;
 }

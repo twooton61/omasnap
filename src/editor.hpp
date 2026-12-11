@@ -141,6 +141,10 @@ public:
   }
   /// Saving updates this recent capture in place instead of adding another.
   void setEditingRecent(RecentSnap recent) { editingRecent_ = std::move(recent); }
+  /// --pick: a finished selection is printed to stdout and the overlay
+  /// closes, with nothing captured or saved.
+  void setPickMode(bool pick) { pickMode_ = pick; }
+  [[nodiscard]] bool picked() const { return picked_; }
 
   /**
    * Disables working-snapshot persistence. The hidden editor behind instant
@@ -487,6 +491,11 @@ private:
   [[nodiscard]] int hoveredSpotlightAt(const QPointF &position) const;
   [[nodiscard]] QRectF normalizedSelection(const QPointF &first,
                                            const QPointF &second) const;
+  /// Pulls each edge of a dragged region onto a window or screen edge
+  /// within reach, recording which ones moved in snappedEdges_. Alt held,
+  /// a locked aspect, or scroll mode leave the region as drawn.
+  QRectF snapSelection(const QRectF &selection,
+                       Qt::KeyboardModifiers modifiers);
   /// Top edge of the toolbar row: pinned under the key guide when
   /// windowed, hugging the canvas on the overlay. Popovers anchor to it.
   [[nodiscard]] QRectF colorPaletteRect() const;
@@ -866,6 +875,11 @@ private:
   QPointF shapeIntentOrigin_;
   QPointF textSizeIntentOrigin_;
   bool usingCustomColor_ = false;
+  bool pickMode_ = false;
+  bool picked_ = false;
+  /// Edges of the region being dragged that snapped, as SnapEdge bits; the
+  /// select phase draws a guide along each one.
+  int snappedEdges_ = 0;
   int hoveredWindow_ = -1;
   int colorIndex_ = 0;
   PaletteConfig paletteConfig_ = defaultPaletteConfig();

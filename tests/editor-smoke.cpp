@@ -731,6 +731,81 @@ bool runSmartSelectionSmoke(QApplication &application, QString &error) {
   return true;
 }
 
+/** A dragged region's edges snap onto nearby window edges, shown in pink
+ *  during the drag; Alt drags freeform; --pick ends without editing. */
+bool runEdgeSnapSmoke(QApplication &application, QString &error) {
+  CaptureData capture;
+  capture.monitor.name = QStringLiteral("TEST");
+  capture.monitor.geometry = QRect(100, 50, 800, 600);
+  capture.monitor.pixelSize = QSize(800, 600);
+  capture.monitor.scale = 1.0;
+  capture.source = QImage(800, 600, QImage::Format_ARGB32_Premultiplied);
+  capture.source.fill(QColor(QStringLiteral("#406080")));
+  capture.previewSize = capture.source.size();
+  const QRect windowRect(80, 80, 300, 220);
+  capture.windows = {{windowRect, QStringLiteral("w1"), QStringLiteral("first"),
+                      QStringLiteral("test-app")}};
+
+  const auto prepare = [&application](CaptureEditor &editor) {
+    editor.setSuppressSnapshots(true);
+    editor.resize(800, 600);
+    editor.show();
+    application.processEvents();
+  };
+
+  CaptureEditor snapping(capture, CaptureEditor::CaptureMode::Smart);
+  prepare(snapping);
+  QTest::mousePress(&snapping, Qt::LeftButton, Qt::NoModifier, QPoint(88, 90));
+  QTest::mouseMove(&snapping, QPoint(374, 293), 20);
+  application.processEvents();
+  if (snapping.currentSelection() != QRectF(80, 80, 300, 220)) {
+    error = QStringLiteral("Edge snap did not pull the drag onto the window");
+    return false;
+  }
+  const QImage dragUi = snapping.grab().toImage();
+  if (!colorNear(grabLogicalPixel(dragUi, snapping, QPointF(80, 190)),
+                 QColor(0xF3, 0x28, 0x82), 12)) {
+    error = QStringLiteral("A snapped edge was not drawn in pink");
+    return false;
+  }
+  QTest::mouseRelease(&snapping, Qt::LeftButton, Qt::NoModifier,
+                      QPoint(374, 293));
+  application.processEvents();
+  if (!snapping.editingForTest() ||
+      snapping.currentSelection() != QRectF(80, 80, 300, 220)) {
+    error = QStringLiteral("Edge snap did not hold through the release");
+    return false;
+  }
+  snapping.close();
+
+  CaptureEditor freeform(capture, CaptureEditor::CaptureMode::Smart);
+  prepare(freeform);
+  QTest::mousePress(&freeform, Qt::LeftButton, Qt::AltModifier, QPoint(88, 90));
+  QTest::mouseMove(&freeform, QPoint(374, 293), 20);
+  QTest::mouseRelease(&freeform, Qt::LeftButton, Qt::AltModifier,
+                      QPoint(374, 293));
+  application.processEvents();
+  if (freeform.currentSelection() != QRectF(88, 90, 286, 203)) {
+    error = QStringLiteral("Alt+drag still snapped to the window");
+    return false;
+  }
+  freeform.close();
+
+  CaptureEditor picking(capture, CaptureEditor::CaptureMode::Smart);
+  picking.setPickMode(true);
+  prepare(picking);
+  QTest::mousePress(&picking, Qt::LeftButton, Qt::NoModifier, QPoint(88, 90));
+  QTest::mouseMove(&picking, QPoint(374, 293), 20);
+  QTest::mouseRelease(&picking, Qt::LeftButton, Qt::NoModifier,
+                      QPoint(374, 293));
+  application.processEvents();
+  if (!picking.picked() || picking.editingForTest() || picking.isVisible()) {
+    error = QStringLiteral("Pick mode did not end on the picked region");
+    return false;
+  }
+  return true;
+}
+
 /** Checks that positional local image targets are recognized. */
 bool runPositionalImageTargetCheck(QString &error) {
   QTemporaryDir directory;
@@ -12806,6 +12881,10 @@ int main(int argc, char **argv) {
   if (!runSmartSelectionSmoke(application, snapshotError)) {
     qWarning().noquote() << snapshotError;
     return 136;
+  }
+  if (!runEdgeSnapSmoke(application, snapshotError)) {
+    qWarning().noquote() << snapshotError;
+    return 237;
   }
   if (!runPointerDamageRegionCheck(snapshotError)) {
     qWarning().noquote() << snapshotError;
